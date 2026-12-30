@@ -212,6 +212,46 @@
     let currentLat = null;
     let currentLon = null;
 
+    async function fetchFromIpApi(targetIp) {
+        const url = targetIp
+            ? 'https://ipapi.co/' + encodeURIComponent(targetIp) + '/json/'
+            : 'https://ipapi.co/json/';
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('ipapi 응답 오류');
+        const data = await res.json();
+        if (data.error) throw new Error(data.reason || '올바르지 않은 IP 주소입니다.');
+        return {
+            ip: data.ip || targetIp,
+            countryName: data.country_name || '',
+            countryCode: data.country_code || '',
+            region: data.region || '-',
+            city: data.city || '-',
+            isp: data.org || '-',
+            lat: data.latitude != null ? Number(data.latitude) : null,
+            lon: data.longitude != null ? Number(data.longitude) : null
+        };
+    }
+
+    async function fetchFromIpWhoIs(targetIp) {
+        const url = targetIp
+            ? 'https://ipwho.is/' + encodeURIComponent(targetIp)
+            : 'https://ipwho.is/';
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('ipwho 응답 오류');
+        const data = await res.json();
+        if (data.success === false) throw new Error(data.message || '올바르지 않은 IP 주소입니다.');
+        return {
+            ip: data.ip || targetIp,
+            countryName: data.country || '',
+            countryCode: data.country_code || '',
+            region: data.region || '-',
+            city: data.city || '-',
+            isp: (data.connection && data.connection.isp) ? data.connection.isp : '-',
+            lat: data.latitude != null ? Number(data.latitude) : null,
+            lon: data.longitude != null ? Number(data.longitude) : null
+        };
+    }
+
     async function fetchIPInfo(targetIp) {
         const ipEl = document.getElementById('ipAddress');
         const statusEl = document.getElementById('statusText');
@@ -226,46 +266,53 @@
 
         setInfoText('-', '-', '-', '-', '-');
 
-        const url = targetIp
-            ? `https://ipapi.co/${encodeURIComponent(targetIp)}/json/`
-            : 'https://ipapi.co/json/';
+        let result = null;
+        let lastError = null;
 
         try {
-            const response = await fetch(url);
-            if (!response.ok) throw new Error('응답 오류');
-            const data = await response.json();
-
-            if (data.error) {
-                throw new Error(data.reason || '올바르지 않은 IP 주소입니다.');
+            result = await fetchFromIpApi(targetIp);
+        } catch (err1) {
+            lastError = err1;
+            try {
+                result = await fetchFromIpWhoIs(targetIp);
+            } catch (err2) {
+                lastError = err2;
             }
+        }
 
-            currentIP = data.ip || targetIp;
-            ipEl.textContent = currentIP;
-            ipEl.style.color = '#4a90e2';
-
-            const countryText = data.country_name
-                ? `${data.country_name} (${data.country_code || ''})`
-                : '-';
-            const regionText = data.region || '-';
-            const cityText = data.city || '-';
-            const ispText = data.org || '-';
-
-            let coordsText = '-';
-            if (data.latitude != null && data.longitude != null) {
-                currentLat = data.latitude;
-                currentLon = data.longitude;
-                coordsText = `${currentLat.toFixed(4)}, ${currentLon.toFixed(4)}`;
-                mapBtn.disabled = false;
-            }
-
-            setInfoText(countryText, regionText, cityText, ispText, coordsText);
-        } catch (error) {
+        if (!result) {
             currentIP = '';
             ipEl.textContent = '확인 실패';
             ipEl.style.color = '#e53935';
             statusEl.style.color = '#e53935';
-            statusEl.textContent = error.message || '네트워크 상태나 광고 차단 프로그램을 확인해 주세요.';
+            statusEl.textContent = (lastError && lastError.message)
+                ? lastError.message
+                : '네트워크 상태나 광고 차단 프로그램을 확인해 주세요.';
+            return;
         }
+
+        currentIP = result.ip;
+        ipEl.textContent = currentIP;
+        ipEl.style.color = '#4a90e2';
+
+        let countryText = '-';
+        if (result.countryName && result.countryCode) {
+            countryText = result.countryName + ' (' + result.countryCode + ')';
+        } else if (result.countryName) {
+            countryText = result.countryName;
+        } else if (result.countryCode) {
+            countryText = result.countryCode;
+        }
+
+        let coordsText = '-';
+        if (result.lat != null && result.lon != null && !isNaN(result.lat) && !isNaN(result.lon)) {
+            currentLat = result.lat;
+            currentLon = result.lon;
+            coordsText = currentLat.toFixed(4) + ', ' + currentLon.toFixed(4);
+            mapBtn.disabled = false;
+        }
+
+        setInfoText(countryText, result.region, result.city, result.isp, coordsText);
     }
 
     function setInfoText(country, region, city, isp, coords) {
@@ -278,16 +325,12 @@
 
     function searchCustomIP() {
         const val = document.getElementById('ipInput').value.trim();
-        if (!val) {
-            fetchIPInfo('');
-            return;
-        }
         fetchIPInfo(val);
     }
 
     function openMap() {
         if (currentLat == null || currentLon == null) return;
-        const mapUrl = `https://www.google.com/maps?q=${currentLat},${currentLon}`;
+        const mapUrl = 'https://www.google.com/maps?q=' + currentLat + ',' + currentLon;
         window.open(mapUrl, '_blank', 'noopener,noreferrer');
     }
 
@@ -300,10 +343,12 @@
         }
 
         if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(currentIP).then(() => {
+            navigator.clipboard.writeText(currentIP).then(function() {
                 statusEl.style.color = '#2e7d32';
                 statusEl.textContent = 'IP 주소가 복사되었습니다!';
-            }).catch(() => fallbackCopy(currentIP));
+            }).catch(function() {
+                fallbackCopy(currentIP);
+            });
         } else {
             fallbackCopy(currentIP);
         }
@@ -322,7 +367,9 @@
         statusEl.textContent = 'IP 주소가 복사되었습니다!';
     }
 
-    window.addEventListener('DOMContentLoaded', () => fetchIPInfo(''));
+    window.addEventListener('DOMContentLoaded', function() {
+        fetchIPInfo('');
+    });
 </script>
 
 </body>
